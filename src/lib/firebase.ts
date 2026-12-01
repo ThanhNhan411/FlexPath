@@ -6,7 +6,14 @@ import {
   signInWithRedirect, 
   getRedirectResult 
 } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import {
+  clearIndexedDbPersistence,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  terminate,
+} from 'firebase/firestore';
 // Firebase configuration comes exclusively from VITE_FIREBASE_* env vars (see .env.example).
 const env = import.meta.env;
 const required = {
@@ -39,8 +46,41 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+// Persistent local cache: previously loaded data stays readable offline, and writes made offline are
+// queued in IndexedDB and sent when the connection returns. Several tabs can share the cache.
+function createFirestore() {
+  try {
+    return initializeFirestore(
+      app,
+      { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch (e) {
+    // Already initialized (hot reload) or persistence unsupported: use the default in-memory instance.
+    console.warn('Falling back to Firestore without offline persistence:', e);
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestore();
 export const googleProvider = new GoogleAuthProvider();
+
+/**
+ * Signs out and erases the offline cache so health data does not stay on a shared device. The page is
+ * reloaded afterwards because Firestore cannot be used once it has been terminated.
+ */
+export async function signOutAndWipe() {
+  await auth.signOut();
+  try {
+    await terminate(db);
+    await clearIndexedDbPersistence(db);
+  } catch (e) {
+    console.warn('Could not clear the offline cache:', e);
+  } finally {
+    window.location.reload();
+  }
+}
 
 export const loginWithGoogle = async () => {
   try {

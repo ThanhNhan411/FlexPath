@@ -23,6 +23,7 @@ export function ExerciseAnimation({ exercise, className }: ExerciseAnimationProp
     if (images.length > 0) {
       images.forEach((src) => {
         const img = new Image();
+        img.crossOrigin = 'anonymous'; // same request mode as the visible <img> so the cached copy is reused
         img.src = src;
       });
     }
@@ -44,7 +45,7 @@ export function ExerciseAnimation({ exercise, className }: ExerciseAnimationProp
       <img 
         src={exercise.gifUrl} 
         alt={exercise.name}
-        referrerPolicy="no-referrer"
+        referrerPolicy="no-referrer" crossOrigin="anonymous"
         className={className}
         onError={(e) => {
           const target = e.target as HTMLImageElement;
@@ -60,7 +61,7 @@ export function ExerciseAnimation({ exercise, className }: ExerciseAnimationProp
       <img
         src={images[currentImageIndex]}
         alt={`${exercise.name} - Step ${currentImageIndex + 1}`}
-        referrerPolicy="no-referrer"
+        referrerPolicy="no-referrer" crossOrigin="anonymous"
         className={cn(className, "w-full h-full object-contain")}
         onError={(e) => {
           const target = e.target as HTMLImageElement;

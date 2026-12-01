@@ -24,7 +24,8 @@ import {
   Camera
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
-import { collection, addDoc, getDoc, doc, query, where, getDocs, setDoc } from 'firebase/firestore';
+import { collection, getDoc, doc, query, where, getDocs, setDoc } from 'firebase/firestore';
+import { settleWrites, withTimeout } from '../lib/offlineSync';
 import { cn } from '../lib/utils';
 import { ExerciseLog, Exercise, WorkoutTemplate, Workout } from '../types';
 import { ExerciseAnimation } from './ExerciseAnimation';
@@ -621,7 +622,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
       let userWeight = 70;
       try {
         const profileRef = doc(db, 'health_profiles', auth.currentUser.uid);
-        const profileSnap = await getDoc(profileRef);
+        const profileSnap = await withTimeout(getDoc(profileRef), 4000, 'profile read');
         if (profileSnap.exists()) {
           const profileData = profileSnap.data();
           if (profileData.weight) {
@@ -655,20 +656,23 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
         };
       });
 
-      const workoutRef = await addDoc(collection(db, 'workouts'), {
-        userId: auth.currentUser.uid,
-        name: `Buổi tập ${new Date().toLocaleDateString('vi-VN')}`,
-        startTime,
-        endTime: new Date().toISOString(),
-        duration: sessionTime,
-        status: 'completed',
-        calories: totalCalories,
-        totalVolume: logs.reduce((acc, log) => acc + log.sets.reduce((sAcc, s) => sAcc + (s.completed ? s.reps * s.weight : 0), 0), 0)
-      });
-
-      for (const logWithCal of logsWithCalories) {
-        await addDoc(collection(db, `workouts/${workoutRef.id}/logs`), logWithCal);
-      }
+      // Document ids are generated locally so every write can be issued up front. Offline, Firestore queues
+      // them in order and sends them when the connection returns, instead of the save hanging forever.
+      const workoutRef = doc(collection(db, 'workouts'));
+      const writes = [
+        setDoc(workoutRef, {
+          userId: auth.currentUser.uid,
+          name: `Buổi tập ${new Date().toLocaleDateString('vi-VN')}`,
+          startTime,
+          endTime: new Date().toISOString(),
+          duration: sessionTime,
+          status: 'completed',
+          calories: totalCalories,
+          totalVolume: logs.reduce((acc, log) => acc + log.sets.reduce((sAcc, s) => sAcc + (s.completed ? s.reps * s.weight : 0), 0), 0)
+        }),
+        ...logsWithCalories.map(logWithCal => setDoc(doc(collection(db, `workouts/${workoutRef.id}/logs`)), logWithCal)),
+      ];
+      await settleWrites(Promise.all(writes));
       invalidateProgressCache();
       removeWorkoutState();
 
@@ -676,7 +680,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
       let newlyUnlocked: { badgeId: string, unlockedAt: string }[] = [];
       try {
         const healthProfileRef = doc(db, 'health_profiles', auth.currentUser.uid);
-        const healthProfileSnap = await getDoc(healthProfileRef);
+        const healthProfileSnap = await withTimeout(getDoc(healthProfileRef), 4000, 'profile read');
         let existingUnlocked: { badgeId: string, unlockedAt: string }[] = [];
         let profileData = {};
         
@@ -692,7 +696,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
           collection(db, 'workouts'),
           where('userId', '==', auth.currentUser.uid)
         );
-        const workoutsSnap = await getDocs(qWorkouts);
+        const workoutsSnap = await withTimeout(getDocs(qWorkouts), 5000, 'workouts read');
         const pastWorkouts = workoutsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Workout[];
         
         // Add the current workout because it might not be indexed in the query yet
@@ -1426,6 +1430,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                     <div className="flex items-center gap-4">
                       <div className="w-10 h-10 bg-white/5 rounded-lg overflow-hidden flex items-center justify-center">
                         <img 
+                          crossOrigin="anonymous"
                           src={ex.gifUrl || (ex.images && ex.images[0])} 
                           onError={(e) => {
                             const t = e.currentTarget;
@@ -1505,7 +1510,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                             key={i}
                             className="w-16 aspect-square flex-shrink-0 bg-white/5 rounded-lg border border-white/10 overflow-hidden"
                           >
-                            <img src={img} alt={`Step ${i}`} className="w-full h-full object-cover opacity-60" referrerPolicy="no-referrer" />
+                            <img src={img} alt={`Step ${i}`} className="w-full h-full object-cover opacity-60" referrerPolicy="no-referrer" crossOrigin="anonymous" />
                           </div>
                         ))}
                       </div>

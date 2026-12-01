@@ -9,8 +9,10 @@
  */
 
 import { useState, useEffect } from 'react';
-import { auth, loginWithGoogle } from './lib/firebase';
-import { onAuthStateChanged, User, signOut, getRedirectResult } from 'firebase/auth';
+import { auth, loginWithGoogle, signOutAndWipe } from './lib/firebase';
+import { getPendingCount } from './lib/offlineSync';
+import OfflineIndicator from './components/OfflineIndicator';
+import { onAuthStateChanged, User, getRedirectResult } from 'firebase/auth';
 import { 
   Dumbbell, 
   History as HistoryIcon, 
@@ -107,7 +109,10 @@ export default function App() {
   }, []);
 
   const handleLogout = async () => {
-    await signOut(auth);
+    if (getPendingCount() > 0 && !confirm('Còn dữ liệu chưa đồng bộ lên máy chủ (do mất mạng). Đăng xuất bây giờ sẽ làm mất dữ liệu đó. Bạn vẫn muốn đăng xuất?')) {
+      return;
+    }
+    await signOutAndWipe();
   };
 
   if (loading || (user && fetchingExercises)) {
@@ -193,6 +198,8 @@ export default function App() {
           />
         )}
       </AnimatePresence>
+
+      <OfflineIndicator />
 
       {/* Mobile Header */}
       <div className="md:hidden flex items-center justify-center p-4 border-b border-white/5 sticky top-0 bg-ink/80 backdrop-blur-xl z-40 pt-[calc(1rem+env(safe-area-inset-top))]">

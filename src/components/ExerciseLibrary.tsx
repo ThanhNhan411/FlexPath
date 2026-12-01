@@ -223,7 +223,7 @@ export default function ExerciseLibrary({ exercises }: ExerciseLibraryProps) {
                       src={exercise.images[0]} 
                       alt={exercise.name}
                       className="w-full h-full object-cover opacity-80"
-                      referrerPolicy="no-referrer"
+                      referrerPolicy="no-referrer" crossOrigin="anonymous"
                       onError={(e) => {
                         (e.target as HTMLImageElement).src = `https://placehold.co/100x100/18181b/6366f1?text=${encodeURIComponent(exercise.name)}`;
                       }}
@@ -332,7 +332,7 @@ export default function ExerciseLibrary({ exercises }: ExerciseLibraryProps) {
                             // but for now just showing them as reference
                           }}
                         >
-                          <img src={img} alt={`Step ${i}`} className="w-full h-full object-cover opacity-60 hover:opacity-100 transition-opacity" referrerPolicy="no-referrer" />
+                          <img src={img} alt={`Step ${i}`} className="w-full h-full object-cover opacity-60 hover:opacity-100 transition-opacity" referrerPolicy="no-referrer" crossOrigin="anonymous" />
                         </button>
                       ))}
                     </div>
