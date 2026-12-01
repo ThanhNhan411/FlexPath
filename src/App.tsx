@@ -108,6 +108,17 @@ export default function App() {
     loadExercises();
   }, []);
 
+  // Starts a workout from a template, or asks to switch if one is already running.
+  const startFromTemplate = (template: WorkoutTemplate) => {
+    if (isWorkoutActive) {
+      setWorkoutToSwitchTo(template);
+      return;
+    }
+    setIsWorkoutMinimized(false);
+    setActiveTemplate(template);
+    setIsWorkoutActive(true);
+  };
+
   const handleLogout = async () => {
     if (getPendingCount() > 0 && !confirm('Còn dữ liệu chưa đồng bộ lên máy chủ (do mất mạng). Đăng xuất bây giờ sẽ làm mất dữ liệu đó. Bạn vẫn muốn đăng xuất?')) {
       return;
@@ -291,19 +302,13 @@ export default function App() {
             }} 
             onViewAllHistory={() => setActiveTab('history')} 
             onViewAchievements={() => setActiveTab('achievements')}
+            exercises={exercises}
+            onStartTemplate={startFromTemplate}
           />}
           {activeTab === 'routines' && (
             <WorkoutTemplates 
               exercises={exercises} 
-              onStartFromTemplate={(template) => {
-                if (isWorkoutActive) {
-                   setWorkoutToSwitchTo(template);
-                   return;
-                }
-                setIsWorkoutMinimized(false);
-                setActiveTemplate(template);
-                setIsWorkoutActive(true);
-              }} 
+              onStartFromTemplate={startFromTemplate}
             />
           )}
           {activeTab === 'exercises' && <ExerciseLibrary exercises={exercises} />}

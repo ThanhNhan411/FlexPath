@@ -4,9 +4,10 @@ import { Play, TrendingUp, Calendar, Trophy, ArrowRight, Activity, Clock, Dumbbe
 import { auth, db } from '../lib/firebase';
 import { invalidateProgressCache } from '../services/progressService';
 import { collection, query, where, orderBy, getDocs, deleteDoc, doc, getDoc } from 'firebase/firestore';
-import { Workout, ExerciseLog } from '../types';
+import { Workout, ExerciseLog, Exercise, WorkoutTemplate } from '../types';
 import { cn } from '../lib/utils';
 import StreakCard from './StreakCard';
+import NextSessionCard from './NextSessionCard';
 import { clampGoal, DEFAULT_WEEKLY_GOAL } from '../lib/streak';
 import { BADGES, calculateAchievementStats, isBadgeUnlocked } from '../lib/achievements';
 
@@ -14,9 +15,11 @@ interface DashboardProps {
   onStartWorkout: () => void;
   onViewAllHistory: () => void;
   onViewAchievements: () => void;
+  exercises: Exercise[];
+  onStartTemplate: (template: WorkoutTemplate) => void;
 }
 
-export default function Dashboard({ onStartWorkout, onViewAllHistory, onViewAchievements }: DashboardProps) {
+export default function Dashboard({ onStartWorkout, onViewAllHistory, onViewAchievements, exercises, onStartTemplate }: DashboardProps) {
   const [workouts, setWorkouts] = useState<Workout[]>([]);
   const [loading, setLoading] = useState(true);
   const [unlockedBadges, setUnlockedBadges] = useState<{ badgeId: string, unlockedAt: string }[]>([]);
@@ -320,6 +323,8 @@ export default function Dashboard({ onStartWorkout, onViewAllHistory, onViewAchi
           </div>
         ))}
       </div>
+
+      <NextSessionCard exercises={exercises} onStart={onStartTemplate} />
 
       {!loading && <StreakCard workouts={workouts} initialGoal={weeklyGoal} />}
 

@@ -156,6 +156,25 @@ service cloud.firestore {
       allow delete: if isSignedIn() && existing().userId == request.auth.uid;
     }
 
+    // 7. Training plans (one active plan per user, stored under the user's uid)
+    function validPlan(d) {
+      return d.keys().hasOnly(['programId', 'startDate', 'weekdays', 'weeks', 'bmiCategory', 'done', 'createdAt', 'updatedAt'])
+        && d.programId is string && d.programId.size() > 0 && d.programId.size() <= 64
+        && d.startDate is string && d.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.weekdays is list && d.weekdays.size() >= 1 && d.weekdays.size() <= 7
+        && d.weeks is number && d.weeks >= 1 && d.weeks <= 16
+        && (!('bmiCategory' in d) || d.bmiCategory == null || d.bmiCategory in ['underweight', 'normal', 'overweight', 'obese'])
+        && (!('done' in d) || (d.done is map && d.done.size() <= 200))
+        && d.updatedAt is string;
+    }
+
+    match /training_plans/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && validPlan(incoming());
+      allow update: if isOwner(userId) && validPlan(incoming());
+      allow delete: if isOwner(userId);
+    }
+
     function isWorkoutOwner(workoutId) {
       return isSignedIn() && get(/databases/$(database)/documents/workouts/$(workoutId)).data.userId == request.auth.uid;
     }

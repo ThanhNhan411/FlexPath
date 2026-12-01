@@ -5,6 +5,7 @@ import { WorkoutTemplate, Exercise } from '../types';
 import { fetchUserTemplates, deleteTemplate } from '../services/workoutTemplateService';
 import WorkoutTemplateEditor from './WorkoutTemplateEditor';
 import PresetRoutines from './PresetRoutines';
+import ProgramPlanner from './ProgramPlanner';
 import { cn } from '../lib/utils';
 
 interface WorkoutTemplatesProps {
@@ -17,7 +18,7 @@ export default function WorkoutTemplates({ exercises, onStartFromTemplate }: Wor
   const [loading, setLoading] = useState(true);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<WorkoutTemplate | null>(null);
-  const [tab, setTab] = useState<'mine' | 'presets'>('mine');
+  const [tab, setTab] = useState<'mine' | 'presets' | 'programs'>('mine');
 
   const loadTemplates = async () => {
     setLoading(true);
@@ -67,7 +68,7 @@ export default function WorkoutTemplates({ exercises, onStartFromTemplate }: Wor
       </header>
 
       <div className="flex gap-2 border-b border-white/5">
-        {([['mine', 'Của tôi'], ['presets', 'Giáo án có sẵn']] as const).map(([key, label]) => (
+        {([['mine', 'Của tôi'], ['presets', 'Giáo án có sẵn'], ['programs', 'Chương trình']] as const).map(([key, label]) => (
           <button
             key={key}
             onClick={() => setTab(key)}
@@ -80,6 +81,8 @@ export default function WorkoutTemplates({ exercises, onStartFromTemplate }: Wor
           </button>
         ))}
       </div>
+
+      {tab === 'programs' && <ProgramPlanner exercises={exercises} onStartFromTemplate={onStartFromTemplate} />}
 
       {tab === 'presets' && (
         <PresetRoutines

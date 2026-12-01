@@ -26,6 +26,7 @@ import {
 import { auth, db } from '../lib/firebase';
 import { collection, getDoc, doc, query, where, getDocs, setDoc } from 'firebase/firestore';
 import { settleWrites, withTimeout } from '../lib/offlineSync';
+import { completePlanWorkout } from '../services/trainingPlanService';
 import { cn } from '../lib/utils';
 import { ExerciseLog, Exercise, WorkoutTemplate, Workout } from '../types';
 import { ExerciseAnimation } from './ExerciseAnimation';
@@ -674,6 +675,8 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
       ];
       await settleWrites(Promise.all(writes));
       invalidateProgressCache();
+      // If this workout came from a training plan, tick the session off (never blocks finishing).
+      completePlanWorkout(initialTemplate?.id).catch(e => console.error('Could not update the training plan:', e));
       removeWorkoutState();
 
       // --- ACHIEVEMENT CHECK ENGINE ---
