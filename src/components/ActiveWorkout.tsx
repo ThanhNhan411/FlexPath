@@ -33,6 +33,7 @@ import { getCameraExercise } from '../lib/repCounter';
 import { loadExerciseHistory, invalidateProgressCache, HistoryMap } from '../services/progressService';
 import { isSetPR } from '../lib/progression';
 import ProgressHint from './ProgressHint';
+import ExerciseDemo from './ExerciseDemo';
 
 // Loaded on demand: pulls in the pose model runtime only when the camera counter is opened.
 const CameraRepCounter = lazy(() => import('./CameraRepCounter'));
@@ -442,6 +443,33 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
   const [displayLimit, setDisplayLimit] = useState(24);
   const [showPickerFilters, setShowPickerFilters] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  // The exercise to do now: the autopilot's active one, otherwise the first with unfinished sets.
+  const currentLogId = useMemo(() => {
+    if (isAutopilot && activeLogIndex !== -1 && logs[activeLogIndex]) return logs[activeLogIndex].id;
+    return logs.find(l => l.sets.some(st => !st.completed))?.id ?? null;
+  }, [logs, isAutopilot, activeLogIndex]);
+
+  // Manual open/close choices by the user; without one, only the current exercise shows its demo.
+  const [demoOverride, setDemoOverride] = useState<Record<string, boolean>>({});
+  const isDemoOpen = (logId: string) => demoOverride[logId] ?? logId === currentLogId;
+
+  // Moving on to the next exercise: reset its manual choice and bring it into view.
+  const previousCurrentId = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = previousCurrentId.current;
+    previousCurrentId.current = currentLogId;
+    if (!currentLogId || prev === null || prev === currentLogId) return;
+    setDemoOverride(o => {
+      const { [currentLogId]: _removed, ...rest } = o;
+      return rest;
+    });
+    requestAnimationFrame(() => {
+      const idx = logs.findIndex(l => l.id === currentLogId);
+      document.querySelector(`[data-index="${idx}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentLogId]);
+
   const [history, setHistory] = useState<HistoryMap | null>(null);
 
   // Past performance powers the "last time / suggested next" hints and PR badges.
@@ -1142,6 +1170,18 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
               </button>
             </div>
             
+            {(() => {
+              const demoExercise = exercises.find(e => e.id === log.exerciseId);
+              return demoExercise ? (
+                <ExerciseDemo
+                  exercise={demoExercise}
+                  expanded={isDemoOpen(log.id)}
+                  isCurrent={log.id === currentLogId}
+                  onToggle={() => setDemoOverride(o => ({ ...o, [log.id]: !isDemoOpen(log.id) }))}
+                />
+              ) : null;
+            })()}
+
             <ProgressHint
               history={history?.get(log.exerciseId)}
               targetReps={log.sets[0]?.reps || 10}
