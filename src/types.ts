@@ -13,6 +13,8 @@ export interface Exercise {
   category: string;
   images: string[];
   gifUrl: string | null;
+  /** Set by data sources that know the exercise is trained one side at a time. */
+  unilateral?: boolean;
 }
 
 export interface SetLog {
@@ -20,6 +22,8 @@ export interface SetLog {
   weight: number;
   completed: boolean;
   timestamp: string;
+  /** One-sided exercises only: which sides of this set are done. `completed` means both. */
+  sides?: { left: boolean; right: boolean };
 }
 
 export interface ExerciseLog {
@@ -29,6 +33,8 @@ export interface ExerciseLog {
   order: number;
   sets: SetLog[];
   calories?: number;
+  /** Each set must be done on both sides. */
+  unilateral?: boolean;
 }
 
 export interface TemplateExercise {

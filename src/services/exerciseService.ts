@@ -142,6 +142,7 @@ async function fetchRepDb(): Promise<Exercise[]> {
         category: REPDB_CATEGORY_MAP[ex.category] ?? ex.category ?? 'strength',
         images,
         gifUrl: null,
+        unilateral: ex.is_unilateral === true,
       };
     })
     .filter((e): e is Exercise => e !== null);

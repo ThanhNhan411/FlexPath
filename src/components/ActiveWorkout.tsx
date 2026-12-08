@@ -28,7 +28,7 @@ import { collection, getDoc, doc, query, where, getDocs, setDoc } from 'firebase
 import { settleWrites, withTimeout } from '../lib/offlineSync';
 import { completePlanWorkout } from '../services/trainingPlanService';
 import { cn } from '../lib/utils';
-import { ExerciseLog, Exercise, WorkoutTemplate, Workout } from '../types';
+import { ExerciseLog, Exercise, WorkoutTemplate, Workout, SetLog } from '../types';
 import { ExerciseAnimation } from './ExerciseAnimation';
 import { BADGES, Badge } from '../lib/achievements';
 import { getCameraExercise } from '../lib/repCounter';
@@ -36,6 +36,8 @@ import { loadExerciseHistory, invalidateProgressCache, HistoryMap } from '../ser
 import { isSetPR } from '../lib/progression';
 import ProgressHint from './ProgressHint';
 import ExerciseDemo from './ExerciseDemo';
+import { SIDES, SIDE_LABEL, completeSide, detectUnilateral, findPartialSets, isLogUnilateral, isSideDone, nextSide, setUnilateral, toggleSide } from '../lib/sides';
+import { endSession, readSession, restoreTimer, saveSession } from '../lib/workoutSession';
 
 // Loaded on demand: pulls in the pose model runtime only when the camera counter is opened.
 const CameraRepCounter = lazy(() => import('./CameraRepCounter'));
@@ -64,58 +66,20 @@ interface ActiveWorkoutProps {
 }
 
 export default function ActiveWorkout({ onClose, onComplete, exercises, initialTemplate, minimized, onMinimize, onRestore }: ActiveWorkoutProps) {
-  const [sessionTime, setSessionTime] = useState(() => {
-    try {
-      const saved = localStorage.getItem('activeWorkoutState');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.timestamp && !parsed.paused) {
-          return parsed.sessionTime + Math.floor((Date.now() - parsed.timestamp) / 1000);
-        }
-        return parsed.sessionTime || 0;
-      }
-    } catch (e) {}
-    return 0;
-  });
-  const [startTime, setStartTime] = useState(() => {
-    try {
-      const saved = localStorage.getItem('activeWorkoutState');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return parsed.startTime || new Date().toISOString();
-      }
-    } catch(e) {}
-    return new Date().toISOString();
-  });
-  const [paused, setPaused] = useState(() => {
-    try {
-      const saved = localStorage.getItem('activeWorkoutState');
-      if (saved) return JSON.parse(saved).paused || false;
-    } catch (e) {}
-    return false;
-  });
-  const [logs, setLogs] = useState<ExerciseLog[]>(() => {
-    try {
-      const saved = localStorage.getItem('activeWorkoutState');
-      if (saved && JSON.parse(saved).logs?.length > 0) return JSON.parse(saved).logs;
-    } catch (e) {}
-    return [];
-  });
-  
+  // The stored session is read once, when the screen opens.
+  const [saved] = useState(() => readSession(localStorage));
+  const [restored] = useState(() => restoreTimer(saved, Date.now()));
+  const [sessionTime, setSessionTime] = useState(restored.sessionTime);
+  const [startTime] = useState(() => saved?.startTime || new Date().toISOString());
+  const [paused, setPaused] = useState(restored.paused);
+  const [logs, setLogs] = useState<ExerciseLog[]>(() => (saved?.logs?.length ? saved.logs : []));
+
   useEffect(() => {
-    localStorage.setItem('activeWorkoutState', JSON.stringify({
-      sessionTime,
-      startTime,
-      paused,
-      logs,
-      initialTemplate,
-      timestamp: Date.now()
-    }));
+    // saveSession ignores writes once the workout has been ended, so late timer ticks are harmless.
+    saveSession(localStorage, { sessionTime, startTime, paused, logs, initialTemplate, timestamp: Date.now() });
   }, [sessionTime, startTime, paused, logs, initialTemplate]);
 
-  const removeWorkoutState = () => {
-    localStorage.removeItem('activeWorkoutState');
-  };
+  const removeWorkoutState = () => endSession(localStorage, startTime);
   const [restTimer, setRestTimer] = useState<number | null>(null);
   const [restDuration, setRestDuration] = useState(() => {
     try {
@@ -144,6 +108,23 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
       utterance.pitch = 1.0;
       window.speechSynthesis.speak(utterance);
     }
+  };
+
+  const isUnilateralLog = (log: ExerciseLog) => isLogUnilateral(log, exercises.find(e => e.id === log.exerciseId));
+
+  // Applies a finished bout of reps to a set. For one-sided exercises it ticks the next side only;
+  // `remaining` is the side still to do. With camera counts the set keeps the weaker side's reps.
+  const finishSetWork = (log: ExerciseLog, set: SetLog, count: number | null) => {
+    const timestamp = new Date().toISOString();
+    if (!isUnilateralLog(log)) {
+      return { set: { ...set, reps: count ?? set.reps, completed: true, timestamp }, remaining: null };
+    }
+    const side = nextSide(set);
+    if (!side) return { set, remaining: null };
+    const secondSide = side === 'right' ? isSideDone(set, 'left') : isSideDone(set, 'right');
+    const reps = count === null ? set.reps : secondSide ? Math.min(set.reps, count) : count;
+    const updated = { ...completeSide(set, side), reps, timestamp };
+    return { set: updated, remaining: nextSide(updated) };
   };
 
   // Autopilot Mode States
@@ -356,17 +337,28 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
   const autopilotCameraActive =
     autopilotCamera && !!autopilotCameraKind && autopilotStatus === 'counting' && !autopilotPaused;
 
-  // Called when the camera has counted the set (target reached or user ended it early).
-  const finishAutopilotSetFromCamera = (count: number) => {
+  // The autopilot finished counting: one side for one-sided exercises, otherwise the whole set.
+  // `count` is the number of reps measured by the camera, or null for the metronome.
+  const finishAutopilotWork = (count: number | null) => {
     if (activeLogIndex === -1 || activeSetIndex === -1) return;
-    const newLogs = [...logs];
-    const set = newLogs[activeLogIndex]?.sets[activeSetIndex];
-    if (!set || count <= 0) return;
-    set.reps = count;
-    set.completed = true;
-    set.timestamp = new Date().toISOString();
+    const log = logs[activeLogIndex];
+    const current = log?.sets[activeSetIndex];
+    if (!current) return;
+
+    // Copy instead of mutating: running this twice for the same render must not tick a second side.
+    const { set: updated, remaining } = finishSetWork(log, current, count);
+    const newLogs = logs.map((l, i) =>
+      i === activeLogIndex ? { ...l, sets: l.sets.map((st, j) => (j === activeSetIndex ? updated : st)) } : l
+    );
     setLogs(newLogs);
-    setCurrentRepCount(count);
+    if (count !== null) setCurrentRepCount(count);
+
+    if (remaining) {
+      // Same set again on the other side, after the usual get-ready countdown.
+      speak(`Xong một bên. Đổi sang bên ${SIDE_LABEL[remaining]}.`);
+      setAutopilotStatus('preparing');
+      return;
+    }
 
     speak('Hoàn thành set! Tuyệt vời. Bắt đầu thời gian nghỉ.');
     if (restDuration > 0) {
@@ -394,21 +386,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
         if (nextRc >= targetReps) {
           clearInterval(interval);
           // Set set as completed!
-          setTimeout(() => {
-            const newLogs = [...logs];
-            newLogs[activeLogIndex].sets[activeSetIndex].completed = true;
-            newLogs[activeLogIndex].sets[activeSetIndex].timestamp = new Date().toISOString();
-            setLogs(newLogs);
-            
-            speak(`Hoàn thành set! Tuyệt vời. Bắt đầu thời gian nghỉ.`);
-            
-            if (restDuration > 0) {
-              setRestTimer(restDuration);
-              setAutopilotStatus('resting');
-            } else {
-              goToNextAutopilotSet(newLogs);
-            }
-          }, 1000);
+          setTimeout(() => finishAutopilotWork(null), 1000);
           return targetReps;
         }
         return nextRc;
@@ -526,6 +504,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
           exerciseId: te.exerciseId,
           exerciseName: te.exerciseName,
           order: idx,
+          unilateral: detectUnilateral(te.exerciseName, exercise?.unilateral),
           sets: Array.from({ length: te.sets }).map(() => ({
             reps: te.reps,
             weight: 0,
@@ -553,15 +532,11 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
     const handleVisibilitySync = () => {
       if (document.visibilityState === 'visible') {
         try {
-          const saved = localStorage.getItem('activeWorkoutState');
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (parsed.timestamp && !parsed.paused) {
-              const elapsedSinceLastTick = Math.floor((Date.now() - parsed.timestamp) / 1000);
-              if (elapsedSinceLastTick > 0) {
-                setSessionTime(parsed.sessionTime + elapsedSinceLastTick);
-              }
-            }
+          const stored = readSession(localStorage);
+          if (stored && !stored.paused) {
+            const timer = restoreTimer(stored, Date.now());
+            setSessionTime(timer.sessionTime);
+            if (timer.paused) setPaused(true);
           }
         } catch (e) {
           console.error('Error syncing real-time timer:', e);
@@ -604,6 +579,7 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
       exerciseId: exercise.id,
       exerciseName: exercise.name,
       order: logs.length,
+      unilateral: detectUnilateral(exercise.name, exercise.unilateral),
       sets: [{ reps: 10, weight: 0, completed: false, timestamp: new Date().toISOString() }]
     };
     setLogs([...logs, newLog]);
@@ -617,6 +593,13 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
 
   const finishWorkout = async () => {
     if (!auth.currentUser) return;
+
+    // Half-done sets are not saved, so make sure the user knows before finishing.
+    const partial = findPartialSets(logs, isUnilateralLog);
+    if (partial.length > 0) {
+      const list = partial.map(p => `• ${p.exerciseName}, hiệp ${p.setNumber}: còn bên ${SIDE_LABEL[p.missing]}`).join('\n');
+      if (!confirm(`Bạn mới tập một bên ở các hiệp sau:\n${list}\n\nHiệp chưa đủ hai bên sẽ KHÔNG được lưu. Vẫn kết thúc buổi tập?`)) return;
+    }
     setIsFinishing(true);
 
     try {
@@ -677,7 +660,12 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
       invalidateProgressCache();
       // If this workout came from a training plan, tick the session off (never blocks finishing).
       completePlanWorkout(initialTemplate?.id).catch(e => console.error('Could not update the training plan:', e));
+      // The workout is saved: end the session now and stop the clock while achievements are checked.
       removeWorkoutState();
+      setPaused(true);
+      setRestTimer(null);
+      setIsAutopilot(false);
+      setAutopilotStatus('idle');
 
       // --- ACHIEVEMENT CHECK ENGINE ---
       let newlyUnlocked: { badgeId: string, unlockedAt: string }[] = [];
@@ -1019,6 +1007,12 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                   </h5>
                   <p className="text-xs text-brand/60 font-mono">
                     Set {activeSetIndex + 1} của {logs[activeLogIndex]?.sets.length} • Mục tiêu {logs[activeLogIndex]?.sets[activeSetIndex]?.reps} Reps
+                    {(() => {
+                      const log = logs[activeLogIndex];
+                      const set = log?.sets[activeSetIndex];
+                      const side = log && set && isUnilateralLog(log) ? nextSide(set) : null;
+                      return side ? <span className="block text-amber-400 uppercase">Đang tập bên {SIDE_LABEL[side]}</span> : null;
+                    })()}
                   </p>
                 </div>
 
@@ -1169,6 +1163,17 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                 <Dumbbell className="w-5 h-5 text-accent" />
                 <h4 className="font-bold text-lg">{log.exerciseName}</h4>
               </div>
+              <button
+                onClick={() => setLogs(logs.map(l => (l.id === log.id ? setUnilateral(l, !isUnilateralLog(l)) : l)))}
+                aria-pressed={isUnilateralLog(log)}
+                title="Bắt buộc tập đủ cả bên trái và bên phải"
+                className={cn(
+                  "ml-auto mr-1 shrink-0 px-2.5 py-1 rounded-full border text-[10px] font-mono uppercase tracking-wider transition-colors",
+                  isUnilateralLog(log) ? "bg-accent/20 border-accent/40 text-accent" : "bg-white/5 border-white/10 text-brand/40"
+                )}
+              >
+                Từng bên
+              </button>
               <button 
                 onClick={() => setLogs(logs.filter(l => l.id !== log.id))}
                 className="p-2 text-red-500/50 hover:text-red-500 transition-colors"
@@ -1188,6 +1193,12 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                 />
               ) : null;
             })()}
+
+            {isUnilateralLog(log) && (
+              <p className="mx-4 mt-3 text-[11px] text-accent/80">
+                Bài tập từng bên: mỗi hiệp phải làm đủ cả bên trái và bên phải. Số rep tính cho mỗi bên.
+              </p>
+            )}
 
             <ProgressHint
               history={history?.get(log.exerciseId)}
@@ -1257,6 +1268,9 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                         </button>
                       )}
                       <button 
+                        // One-sided sets are completed with the two side buttons below.
+                        disabled={isUnilateralLog(log)}
+                        aria-label={set.completed ? 'Hiệp đã hoàn thành' : 'Đánh dấu hoàn thành hiệp'}
                         onClick={() => {
                             const newLogs = [...logs];
                             const lIdx = newLogs.findIndex(l => l.id === log.id);
@@ -1273,6 +1287,32 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                         <Check className="w-5 h-5" />
                       </button>
                     </div>
+                    {isUnilateralLog(log) && (
+                      <div className="col-span-4 grid grid-cols-2 gap-2">
+                        {SIDES.map(side => (
+                          <button
+                            key={side}
+                            aria-pressed={isSideDone(set, side)}
+                            onClick={() => {
+                              const newLogs = [...logs];
+                              const lIdx = newLogs.findIndex(l => l.id === log.id);
+                              const updated = { ...toggleSide(newLogs[lIdx].sets[idx], side), timestamp: new Date().toISOString() };
+                              const justCompleted = updated.completed && !newLogs[lIdx].sets[idx].completed;
+                              newLogs[lIdx].sets[idx] = updated;
+                              if (justCompleted && restDuration > 0) setRestTimer(restDuration);
+                              setLogs(newLogs);
+                            }}
+                            className={cn(
+                              "py-1.5 rounded-lg border text-[11px] font-mono uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all",
+                              isSideDone(set, side) ? "bg-accent border-accent text-white" : "bg-white/5 border-white/10 text-brand/60"
+                            )}
+                          >
+                            {isSideDone(set, side) && <Check className="w-3.5 h-3.5" />}
+                            Bên {SIDE_LABEL[side]}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1627,13 +1667,14 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
         {autopilotCameraActive && autopilotCameraKind && logs[activeLogIndex] && (
           <Suspense fallback={null}>
             <CameraRepCounter
-              key={`${logs[activeLogIndex].id}-${activeSetIndex}`}
+              // A new counter for every set and every side.
+              key={`${logs[activeLogIndex].id}-${activeSetIndex}-${logs[activeLogIndex].sets[activeSetIndex] ? nextSide(logs[activeLogIndex].sets[activeSetIndex]) : ''}`}
               kind={autopilotCameraKind}
               exerciseName={logs[activeLogIndex].exerciseName}
               targetReps={logs[activeLogIndex].sets[activeSetIndex]?.reps || 10}
               announceFinish={false}
               onRep={count => setCurrentRepCount(count)}
-              onFinish={finishAutopilotSetFromCamera}
+              onFinish={count => count > 0 && finishAutopilotWork(count)}
               // Closing the camera hands counting back to the metronome timer.
               onClose={() => setAutopilotCamera(false)}
             />
@@ -1659,11 +1700,11 @@ export default function ActiveWorkout({ onClose, onComplete, exercises, initialT
                     const newLogs = [...logs];
                     const lIdx = newLogs.findIndex(l => l.id === cameraTarget.logId);
                     if (lIdx !== -1 && newLogs[lIdx].sets[cameraTarget.setIdx]) {
-                      newLogs[lIdx].sets[cameraTarget.setIdx].reps = count;
-                      newLogs[lIdx].sets[cameraTarget.setIdx].completed = true;
-                      newLogs[lIdx].sets[cameraTarget.setIdx].timestamp = new Date().toISOString();
+                      const { set: updated, remaining } = finishSetWork(newLogs[lIdx], newLogs[lIdx].sets[cameraTarget.setIdx], count);
+                      newLogs[lIdx].sets[cameraTarget.setIdx] = updated;
                       setLogs(newLogs);
-                      if (restDuration > 0) setRestTimer(restDuration);
+                      if (remaining) speak(`Xong một bên. Đổi sang bên ${SIDE_LABEL[remaining]}.`);
+                      else if (restDuration > 0) setRestTimer(restDuration);
                     }
                   }
                   setCameraTarget(null);

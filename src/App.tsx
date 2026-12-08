@@ -11,6 +11,7 @@
 import { useState, useEffect } from 'react';
 import { auth, loginWithGoogle, signOutAndWipe } from './lib/firebase';
 import { getPendingCount } from './lib/offlineSync';
+import { discardSession } from './lib/workoutSession';
 import OfflineIndicator from './components/OfflineIndicator';
 import { onAuthStateChanged, User, getRedirectResult } from 'firebase/auth';
 import { 
@@ -406,7 +407,7 @@ export default function App() {
                 </button>
                 <button 
                   onClick={() => {
-                    localStorage.removeItem('activeWorkoutState');
+                    discardSession(localStorage);
                     setIsWorkoutMinimized(false);
                     // To force remount, we should briefly toggle off
                     setIsWorkoutActive(false);
